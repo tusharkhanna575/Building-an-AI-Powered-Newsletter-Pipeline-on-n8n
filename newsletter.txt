@@ -1,0 +1,14 @@
+RELEASE RADAR, 29 December 2026
+
+5 of your 16 packages had a stable release this week, and none was a major version. None of them drops a Python version.
+
+AI AND AGENTS
+- openai 3.76.1 (minor)
+- mcp 2.4.1 (patch)
+
+DATA
+- numpy 2.6.0 (minor)
+
+CLOUD AND WEB
+- fastapi 0.170.3 (minor)
+- boto3 1.45.9 (patch)

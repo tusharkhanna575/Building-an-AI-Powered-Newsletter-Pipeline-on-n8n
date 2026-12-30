@@ -1,0 +1,232 @@
+{
+  "id": "releaseRadar0001",
+  "name": "Release Radar",
+  "nodes": [
+    {
+      "id": "every-monday-08-00",
+      "name": "Every Monday 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-by-hand",
+      "name": "Run by hand",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        500
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "watch-list",
+      "name": "Watch list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const watch = {\"AI and agents\": [\"transformers\", \"langchain\", \"openai\", \"google-genai\", \"mcp\", \"bedrock-agentcore\", \"sentence-transformers\"], \"Data\": [\"pandas\", \"numpy\", \"duckdb\", \"polars\", \"scikit-learn\"], \"Cloud and web\": [\"boto3\", \"fastapi\", \"pydantic\", \"playwright\"]};\nreturn Object.entries(watch).flatMap(([section, names]) => names.map(name => ({ json: { name, section, url: `https://pypi.org/rss/project/${name}/releases.xml` } })));"
+      }
+    },
+    {
+      "id": "read-rss",
+      "name": "Read RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3
+    },
+    {
+      "id": "pick-news",
+      "name": "Pick news",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const days = 7, section = {\"transformers\": \"AI and agents\", \"langchain\": \"AI and agents\", \"openai\": \"AI and agents\", \"google-genai\": \"AI and agents\", \"mcp\": \"AI and agents\", \"bedrock-agentcore\": \"AI and agents\", \"sentence-transformers\": \"AI and agents\", \"pandas\": \"Data\", \"numpy\": \"Data\", \"duckdb\": \"Data\", \"polars\": \"Data\", \"scikit-learn\": \"Data\", \"boto3\": \"Cloud and web\", \"fastapi\": \"Cloud and web\", \"pydantic\": \"Cloud and web\", \"playwright\": \"Cloud and web\"};\nconst now = typeof NOW_OVERRIDE === 'undefined' ? Date.now() : NOW_OVERRIDE;      // the override is used only by the tests\nconst parts = v => v.split(/[.+]/).map(Number);\nconst newer = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const d = (b[i] || 0) - (a[i] || 0); if (d) return d; } return 0; };\nconst byName = {};\nfor (const { json } of $input.all()) {\n  const m = /\\/project\\/([^/]+)\\/([^/]+)\\/?$/.exec(json.link || ''); if (!m) continue;\n  const [, name, version] = m; if (!section[name] || !/^\\d+(\\.\\d+)*(\\.post\\d+)?$/.test(version)) continue;      // stable versions only\n  (byName[name] ||= []).push({ version, time: new Date(json.isoDate || json.pubDate).getTime() });\n}\nconst out = [];\nfor (const [name, all] of Object.entries(byName)) {\n  const start = now - days * 864e5, sorted = all.sort((a, b) => newer(parts(a.version), parts(b.version)));\n  const recent = sorted.filter(r => r.time >= start && r.time <= now); if (!recent.length) continue;\n  const next = parts(recent[0].version), old = sorted.find(r => r.time < start && newer(next, parts(r.version)) < 0), prev = old && parts(old.version);\n  const jump = !prev ? 'new' : next[0] !== prev[0] ? 'major' : (next[1] || 0) !== (prev[1] || 0) ? 'minor' : 'patch';\n  out.push({ json: { name, section: section[name], version: recent[0].version, previous: old ? old.version : null, jump, releases_this_week: recent.length } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "get-details",
+      "name": "Get details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        300
+      ],
+      "parameters": {
+        "url": "=https://pypi.org/pypi/{{ $json.name }}/{{ $json.version }}/json",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3
+    },
+    {
+      "id": "build-email",
+      "name": "Build email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\nconst news = $('Pick news').all().map(i => i.json), info = {};\nfor (const { json } of $input.all()) if (json.info) info[json.info.name.toLowerCase().replace(/_/g, '-')] = json.info;\nconst rank = { major: 0, minor: 1, new: 1, patch: 2 }; news.sort((a, b) => rank[a.jump] - rank[b.jump] || a.name.localeCompare(b.name));\nconst rows = news.map(n => { const d = info[n.name] || {}; return `<div style=\"padding:12px 0;border-bottom:1px solid #e3e8ec\"><a href=\"https://pypi.org/project/${esc(n.name)}/${esc(n.version)}/\" style=\"font-size:16px;font-weight:bold;color:#1d2733\">${esc(n.name)} ${esc(n.version)}</a>\n<span style=\"font-size:13px;color:#5b6875\"> ${esc(n.jump)}${n.previous ? ', from ' + esc(n.previous) : ''}</span><div style=\"font-size:14px;color:#3c4853\">${esc(d.summary)}</div><div style=\"font-size:13px;color:#5b6875\">Python ${esc(d.requires_python || 'any')}</div></div>`; }).join('');\nconst html = `<div style=\"font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#1d2733\"><h1 style=\"font-size:26px\">Release Radar</h1>${rows}</div>`;\nreturn [{ json: { subject: `Release Radar: ${news.length} updates this week`, html, count: news.length } }];"
+      }
+    },
+    {
+      "id": "send-email",
+      "name": "Send email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1320,
+        300
+      ],
+      "parameters": {
+        "fromEmail": "you@example.com",
+        "toEmail": "you@example.com",
+        "subject": "={{ $json.subject }}",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "disabled": true
+    },
+    {
+      "id": "note",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1240,
+        60
+      ],
+      "parameters": {
+        "content": "## Before you switch this on\n1. Open **Send email** and choose your SMTP credential\n2. Set the two addresses\n3. Enable the node, then activate the workflow",
+        "height": 190,
+        "width": 320
+      }
+    }
+  ],
+  "connections": {
+    "Every Monday 08:00": {
+      "main": [
+        [
+          {
+            "node": "Watch list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run by hand": {
+      "main": [
+        [
+          {
+            "node": "Watch list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Watch list": {
+      "main": [
+        [
+          {
+            "node": "Read RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read RSS": {
+      "main": [
+        [
+          {
+            "node": "Pick news",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick news": {
+      "main": [
+        [
+          {
+            "node": "Get details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get details": {
+      "main": [
+        [
+          {
+            "node": "Build email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build email": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}
